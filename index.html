@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>手機傾角警報器</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      margin: 0;
+      padding: 24px;
+      background: #111827;
+      color: #f9fafb;
+      text-align: center;
+    }
+    .card {
+      max-width: 420px;
+      margin: 0 auto;
+      background: #1f2937;
+      border-radius: 16px;
+      padding: 24px;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.35);
+    }
+    .alarm-active {
+      background: #7f1d1d !important;
+      animation: pulse 0.6s infinite alternate;
+    }
+    @keyframes pulse {
+      from { transform: scale(1); }
+      to { transform: scale(1.02); }
+    }
+    .angles {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin: 20px 0;
+    }
+    .box {
+      background: #111827;
+      padding: 14px;
+      border-radius: 12px;
+    }
+    .val {
+      font-size: 28px;
+      font-weight: 700;
+      margin-top: 6px;
+    }
+    label {
+      display: block;
+      margin-top: 14px;
+      font-size: 14px;
+      color: #d1d5db;
+    }
+    input[type="range"] {
+      width: 100%;
+      margin-top: 8px;
+    }
+    button {
+      margin-top: 20px;
+      width: 100%;
+      padding: 14px;
+      font-size: 16px;
+      font-weight: 600;
+      border: none;
+      border-radius: 12px;
+      cursor: pointer;
+      background: #2563eb;
+      color: white;
+    }
+    button.stop {
+      background: #dc2626;
+    }
+    #status {
+      margin-top: 14px;
+      font-size: 14px;
+      color: #9ca3af;
+    }
+  </style>
+</head>
+<body>
+  <div class="card" id="card">
+    <h2>手機傾角警報器</h2>
+
+    <div class="angles">
+      <div class="box">
+        <div>前後傾角 (Beta)</div>
+        <div class="val" id="betaVal">0.0°</div>
+      </div>
+      <div class="box">
+        <div>左右傾角 (Gamma)</div>
+        <div class="val" id="gammaVal">0.0°</div>
+      </div>
+    </div>
+
+    <label for="threshold">
+      警報角度上限：<strong id="thresholdVal">25°</strong>
+    </label>
+    <input id="threshold" type="range" min="5" max="75" value="25" />
+
+    <button id="toggleBtn">啟動感測器與警報</button>
+    <div id="status">尚未啟動（iOS 需點擊按鈕授權感測器）</div>
+  </div>
+
+  <script>
+    let monitoring = false;
+    let baselineBeta = null;
+    let baselineGamma = null;
+    let audioCtx = null;
+    let alarmInterval = null;
+
+    const card = document.getElementById("card");
+    const betaEl = document.getElementById("betaVal");
+    const gammaEl = document.getElementById("gammaVal");
+    const thresholdInput = document.getElementById("threshold");
+    const thresholdValEl = document.getElementById("thresholdVal");
+    const toggleBtn = document.getElementById("toggleBtn");
+    const statusEl = document.getElementById("status");
+
+    thresholdInput.addEventListener("input", () => {
+      thresholdValEl.textContent = `${thresholdInput.value}°`;
+    });
+
+    function unlockAudio() {
+      if (!audioCtx) {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AudioContext();
+      }
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume();
+      }
+    }
+
+    function playBeep() {
+      if (!audioCtx) return;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(880, audioCtx.currentTime);
+      gain.gain.setValueAtTime(0.25, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.25);
+
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + 0.25);
+    }
+
+    function startAlarm() {
+      if (alarmInterval) return;
+      card.classList.add("alarm-active");
+      statusEl.textContent = "⚠️ 傾角超出上限！正在發出警報";
+      playBeep();
+      alarmInterval = setInterval(playBeep, 400);
+    }
+
+    function stopAlarm() {
+      if (alarmInterval) {
+        clearInterval(alarmInterval);
+        alarmInterval = null;
+      }
+      card.classList.remove("alarm-active");
+    }
+
+    function handleOrientation(event) {
+      if (!monitoring) return;
+      if (event.beta === null || event.gamma === null) {
+        statusEl.textContent = "未能讀取感測器數值，請確認裝置支援陀螺儀。";
+        return;
+      }
+
+      // 首次讀數設為基準角度，方便以當前擺放位置做相對傾角
+      if (baselineBeta === null) baselineBeta = event.beta;
+      if (baselineGamma === null) baselineGamma = event.gamma;
+
+      const diffBeta = event.beta - baselineBeta;
+      const diffGamma = event.gamma - baselineGamma;
+
+      betaEl.textContent = `${diffBeta.toFixed(1)}°`;
+      gammaEl.textContent = `${diffGamma.toFixed(1)}°`;
+
+      const limit = Number(thresholdInput.value);
+      const tiltedTooMuch = Math.abs(diffBeta) > limit || Math.abs(diffGamma) > limit;
+
+      if (tiltedTooMuch) {
+        startAlarm();
+      } else {
+        stopAlarm();
+        statusEl.textContent = `監測中（基準已校準，上限 ±${limit}°）`;
+      }
+    }
+
+    async function enableSensors() {
+      unlockAudio();
+
+      if (
+        typeof DeviceOrientationEvent !== "undefined" &&
+        typeof DeviceOrientationEvent.requestPermission === "function"
+      ) {
+        const res = await DeviceOrientationEvent.requestPermission();
+        if (res !== "granted") {
+          statusEl.textContent = "未獲授權存取動作與方向感測器。";
+          return false;
+        }
+      }
+
+      baselineBeta = null;
+      baselineGamma = null;
+      window.addEventListener("deviceorientation", handleOrientation);
+      return true;
+    }
+
+    toggleBtn.addEventListener("click", async () => {
+      if (!monitoring) {
+        const ok = await enableSensors();
+        if (!ok) return;
+        monitoring = true;
+        toggleBtn.textContent = "停止監測";
+        toggleBtn.classList.add("stop");
+        statusEl.textContent = "正在校準基準角度...";
+      } else {
+        monitoring = false;
+        stopAlarm();
+        window.removeEventListener("deviceorientation", handleOrientation);
+        toggleBtn.textContent = "啟動感測器與警報";
+        toggleBtn.classList.remove("stop");
+        statusEl.textContent = "已停止監測";
+      }
+    });
+  </script>
+</body>
+</html>
